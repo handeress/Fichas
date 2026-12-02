@@ -114,7 +114,7 @@ function saveCloudConfig(){let url=$('#cloud-url')?.value.trim().replace(/\/+$/,
  if(anonKey&&(/service_role/i.test(anonKey)||/sb_secret_/i.test(anonKey))){toast('No utilices una clave secreta. Usa la clave pública (anon/publishable).');return}
  try{localStorage.setItem(CLOUD_CFG_KEY,JSON.stringify({url,anonKey}))}catch{}let changed=cloud.config?.url!==url;cloud.config=getConfig();if(changed){cloud.user=null;cloud.session=null;try{localStorage.removeItem(CLOUD_AUTH_KEY)}catch{}}cloud.error='';render();toast('Configuración guardada en este equipo.');}
 function loadCatalog(){try{state.catalog=JSON.parse(localStorage.getItem(CATALOG_KEY)||'[]');if(!Array.isArray(state.catalog))state.catalog=[]}catch{state.catalog=[]}cloud.config=getConfig()}
-function saveCatalog(){try{localStorage.setItem(CATALOG_KEY,JSON.stringify(state.catalog))}catch(e){toast('No se pudo guardar el catálogo: '+e.message)}scheduleSync()}
+function saveCatalog(shouldSync=true){try{localStorage.setItem(CATALOG_KEY,JSON.stringify(state.catalog))}catch(e){toast('No se pudo guardar el catálogo: '+e.message)}if(shouldSync)scheduleSync()}
 function queueChange(tipo,id,action){pending[tipo+':'+id]=action;try{localStorage.setItem(PENDING_KEY,JSON.stringify(pending))}catch{} }
 function unqueue(tipo,id){delete pending[tipo+':'+id];try{localStorage.setItem(PENDING_KEY,JSON.stringify(pending))}catch{}}
 function scheduleSync(){clearTimeout(cloud.timer);if(cloud.user&&navigator.onLine)cloud.timer=setTimeout(()=>syncNow().catch(console.error),3800)}
@@ -179,7 +179,7 @@ async function syncNow(showToast=false){if(!cloud.user||!cloud.config?.url){if(s
  }else if(row.tipo==='catalogo'){
  let j=state.catalog.findIndex(x=>x.id===row.id);if(row.deleted){if(j>=0)state.catalog.splice(j,1)}else if(j>=0)state.catalog[j]=row.payload;else state.catalog.push(row.payload)
  }}
- saveCatalog();cloud.lastOK=now();cloud.error='';if(showToast)toast('Sincronización completa. Tus fichas están disponibles en ambos dispositivos.');
+ saveCatalog(false);cloud.lastOK=now();cloud.error='';if(showToast)toast('Sincronización completa. Tus fichas están disponibles en ambos dispositivos.');
  }catch(e){cloud.error=e.message;if(showToast)toast('Error de sincronización: '+e.message);console.warn('Error nube',e)}finally{cloud.working=false;renderSidebar();if(state.view==='home')renderHome();else if(state.view==='catalog')renderCatalog();else if(state.view==='cloud')renderCloud();}}
 
 // Single event routing keeps each generated field editable without additional libraries.
