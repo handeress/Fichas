@@ -87,7 +87,77 @@ function seed(){let a=blank();a.id='ejemplo-enchape-ceramico';Object.assign(a,{c
 function norm(a){let b={...blank(),...a};for(let k of ['materials','tools','steps','checks','media','history'])b[k]=Array.isArray(a[k])?a[k]:[];return b;}
 async function openDB(){return new Promise((resolve,reject)=>{if(!('indexedDB' in window)){reject(new Error('Sin IndexedDB'));return;}let r=indexedDB.open(DB,1);r.onupgradeneeded=()=>{let d=r.result;if(!d.objectStoreNames.contains(STORE))d.createObjectStore(STORE,{keyPath:'id'});};r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
 function op(method,payload){if(fallback){let all=[];try{all=JSON.parse(localStorage.getItem(DB)||'[]')}catch(e){memoryOnly=true;all=memoryStore}if(method==='getAll')return Promise.resolve(all);if(method==='put'){let i=all.findIndex(x=>x.id===payload.id);i<0?all.push(payload):all[i]=payload;try{localStorage.setItem(DB,JSON.stringify(all))}catch(e){memoryOnly=true;memoryStore=all}return Promise.resolve();}if(method==='delete'){all=all.filter(x=>x.id!==payload);try{localStorage.setItem(DB,JSON.stringify(all))}catch(e){memoryOnly=true;memoryStore=all}return Promise.resolve();}}return new Promise((resolve,reject)=>{let tx=db.transaction(STORE,'readwrite'),req=tx.objectStore(STORE)[method](...(method==='getAll'?[]:[payload]));req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
-async function load(){try{db=await openDB()}catch(e){fallback=true;console.warn('Almacenamiento alternativo',e)}try{state.entries=(await op('getAll')).map(norm)}catch(e){toast('No se pudo abrir el almacenamiento: '+e.message);state.entries=[];}let seeded=false;try{seeded=!!localStorage.getItem(DB+'-seeded')}catch(e){memoryOnly=true}if(!state.entries.length&&!seeded){let s=seed();state.entries=[s];await op('put',s);try{localStorage.setItem(DB+'-seeded','1')}catch(e){memoryOnly=true}}loadCatalog();render();restoreCloudSession();if(memoryOnly)toast('Modo temporal: publica la app en GitHub Pages para guardar de forma persistente.');}
+/* Navegación interna: conserva ficha y pestaña al actualizar y permite Atrás desde el visor */
+const UI_NAV_KEY='fichas-obra-ui-position-v1';
+let viewerScrollY=0;
+function viewSnapshot(extra={}){
+ return {obraRoute:true,view:state.view,id:state.id,tab:state.tab,...extra};
+}
+function saveViewPosition(){
+ try{
+  const item={...viewSnapshot(),scrollY:window.scrollY};
+  sessionStorage.setItem(UI_NAV_KEY,JSON.stringify(item));
+ }catch(e){console.warn('Vista no guardada:',e.message)}
+}
+function restoreViewPosition(){
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(UI_NAV_KEY)||'null');
+  if(!saved?.obraRoute)return null;
+  if(saved.view==='detail'&&state.entries.some(x=>x.id===saved.id)){
+   state.view='detail';state.id=saved.id;state.tab=tabs.some(t=>t[0]===saved.tab)?saved.tab:'general';
+  }else if(['home','cloud','catalog'].includes(saved.view)){
+   state.view=saved.view;state.id=null;
+  }
+  return Number.isFinite(saved.scrollY)?Math.max(0,saved.scrollY):0;
+ }catch{return null}
+}
+function recordViewNavigation(mode='push'){
+ const snapshot=viewSnapshot();
+ try{
+  if(mode==='replace')history.replaceState(snapshot,'');
+  else history.pushState(snapshot,'');
+ }catch(e){console.warn('Historial:',e.message)}
+ saveViewPosition();
+}
+function refreshVisibleGallery(){
+ const a=current();
+ if(!a||state.view!=='detail'||state.tab!=='media')return;
+ const pane=$('#tabContent');
+ if(pane)pane.innerHTML=media(a);
+ scheduleGalleryHydration();
+}
+function paintMediaThumbnail(m){
+ if(!m?.data?.startsWith('data:')||state.view!=='detail'||state.tab!=='media')return;
+ const a=current(),i=a?.media?.findIndex(x=>x.id===m.id);
+ if(i==null||i<0)return;
+ const thumb=$('#tabContent .media-thumb[data-index="'+i+'"]');
+ if(!thumb)return;
+ const oldImg=thumb.querySelector('img');
+ if(oldImg){if(oldImg.src!==m.data)oldImg.src=m.data;return}
+ const img=document.createElement('img');
+ img.src=m.data;
+ img.alt=m.name||'Fotografía';
+ for(const child of [...thumb.childNodes])if(child.nodeType===3)child.remove();
+ thumb.insertBefore(img,thumb.firstChild);
+}
+window.addEventListener('popstate',event=>{
+ const snap=event.state;
+ const wasViewer=!!$('#modalRoot .fullscreen-viewer');
+ $('#modalRoot').innerHTML='';
+ if(!snap?.obraRoute)return;
+ const oldScroll=wasViewer?viewerScrollY:window.scrollY;
+ state.view=snap.view;
+ state.id=snap.id;
+ state.tab=tabs.some(t=>t[0]===snap.tab)?snap.tab:'general';
+ if(state.view==='detail'&&!current()){state.view='home';state.id=null;}
+ render();
+ saveViewPosition();
+ if(state.view==='detail'&&state.tab==='media')scheduleGalleryHydration();
+ if(wasViewer)requestAnimationFrame(()=>window.scrollTo(0,oldScroll));
+ if(snap.viewer&&Number.isInteger(snap.mediaIndex))openFile(snap.mediaIndex,false).catch(console.warn);
+});
+window.addEventListener('pagehide',saveViewPosition);
+async function load(){try{db=await openDB()}catch(e){fallback=true;console.warn('Almacenamiento alternativo',e)}try{state.entries=(await op('getAll')).map(norm)}catch(e){toast('No se pudo abrir el almacenamiento: '+e.message);state.entries=[];}let seeded=false;try{seeded=!!localStorage.getItem(DB+'-seeded')}catch(e){memoryOnly=true}if(!state.entries.length&&!seeded){let s=seed();state.entries=[s];await op('put',s);try{localStorage.setItem(DB+'-seeded','1')}catch(e){memoryOnly=true}}loadCatalog();const restoreScroll=restoreViewPosition();render();recordViewNavigation('replace');if(restoreScroll!==null&&restoreScroll>0)requestAnimationFrame(()=>setTimeout(()=>window.scrollTo(0,restoreScroll),100));restoreCloudSession();if(memoryOnly)toast('Modo temporal: publica la app en GitHub Pages para guardar de forma persistente.');}
 function current(){return state.entries.find(a=>a.id===state.id)}
 function sortedEntries(){let arr=[...state.entries];let q=state.query.trim().toLowerCase();if(q)arr=arr.filter(a=>[a.title,a.code,a.category,a.description,a.tags,...a.materials.map(m=>m.name),...a.tools.map(t=>t.name)].join(' ').toLowerCase().includes(q));if(state.filter!=='all')arr=arr.filter(a=>a.status===state.filter);if(state.sort==='title')arr.sort((a,b)=>a.title.localeCompare(b.title,'es'));else if(state.sort==='code')arr.sort((a,b)=>a.code.localeCompare(b.code,'es'));else arr.sort((a,b)=>new Date(b.updatedAt)-new Date(a.updatedAt));return arr;}
 function cost(a){let materials=(a.materials||[]).reduce((s,m)=>s+num(m.qty)*num(m.price),0),base=materials+num(a.labor)+num(a.equipment)+num(a.other);return {materials,base,suggested:base*(1+num(a.aiu)/100),total:num(a.unitPrice)*num(a.quantity)};}
@@ -244,9 +314,11 @@ async function upload(files,fromCamera=false,kindChoice=null){
  }
  $('#fileInput').value='';$('#galleryInput').value='';$('#cameraInput').value='';
 }
-async function openFile(index){
+async function openFile(index,addToHistory=true){
  const m=current()?.media[index];if(!m)return;
  try{await ensureMediaLocal(m)}catch(e){toast('No se pudo abrir el archivo: '+e.message);return}
+ paintMediaThumbnail(m);
+ if(addToHistory){viewerScrollY=window.scrollY;saveViewPosition();try{history.pushState(viewSnapshot({viewer:true,mediaIndex:index}),'')}catch(e){console.warn(e)}}
  const visual=m.type.startsWith('image/')?
   '<img class="viewer-image" src="'+m.data+'" alt="'+escapeAttr(m.name)+'">':
   m.type==='application/pdf'?
@@ -254,7 +326,7 @@ async function openFile(index){
   '<div class="viewer-fallback"><div class="viewer-file-icon">▤</div><strong>'+escapeHTML(m.name)+'</strong><p>Este formato no tiene vista previa. Puedes descargarlo o eliminarlo.</p></div>';
  $('#modalRoot').innerHTML='<div class="modal-backdrop lightbox" data-dismiss="1"><div class="modal fullscreen-viewer"><div class="modal-heading"><div class="lightbox-title">'+escapeHTML(m.name)+'</div><button class="modal-close" data-action="close-modal" aria-label="Cerrar">×</button></div>'+visual+'<div class="cta-row viewer-actions"><button class="btn btn-primary" data-action="download-file" data-index="'+index+'">⇩ Descargar archivo</button><button class="attached-delete" data-action="remove-file" data-file-id="'+escapeAttr(m.id)+'">✕ Eliminar archivo</button></div></div></div>';
 }
-function closeModal(){$('#modalRoot').innerHTML=''}
+function closeModal(){const root=$('#modalRoot');if(root.querySelector('.fullscreen-viewer')&&history.state?.obraRoute&&history.state.viewer){history.back();return}root.innerHTML='';refreshVisibleGallery()}
 function exportDialog(){let a=current();if(!a){toast('Abre primero una actividad');return}let choices=[['info','Encabezado y precios'],['description','Descripción técnica'],['materials','Materiales y costos'],['tools','Herramientas'],['steps','Procedimiento'],['media','Fotos y planos'],['control','Calidad y seguridad'],['notes','Notas']];$('#modalRoot').innerHTML=`<div class="modal-backdrop" data-dismiss="1"><div class="modal"><div class="modal-heading"><h2>Exportar ficha</h2><button class="modal-close" data-action="close-modal">×</button></div><p class="subtitle">Selecciona las secciones que quieres mostrar en el informe.</p><div class="export-grid">${choices.map(([key,label])=>`<label class="export-opt"><input type="checkbox" data-section="${key}" checked> ${label}</label>`).join('')}</div><div class="cta-row"><button class="btn btn-dark" data-action="make-pdf">▤ Generar PDF</button><button class="btn btn-primary" data-action="make-jpg">▧ Generar JPG</button></div><p class="foot-note">PDF: abre una vista preparada para imprimir o guardar como PDF desde el navegador. JPG: crea páginas de imagen con vista previa, sin servicios externos.</p></div></div>`;}
 function sectionsSelected(){return Array.from(document.querySelectorAll('[data-section]:checked')).map(e=>e.dataset.section)}
 function printHTML(a,sel){let c=cost(a),has=k=>sel.includes(k),items=[];const sect=(title,body)=>`<section><h2>${title}</h2>${body}</section>`,p=t=>`<p>${escapeHTML(t||'—').replace(/\n/g,'<br>')}</p>`;if(has('info'))items.push(`<div class="price-bar"><div><strong>Precio unitario</strong><span>${money(a.unitPrice)} / ${escapeHTML(a.unit)}</span></div><div><strong>Cantidad</strong><span>${num(a.quantity)} ${escapeHTML(a.unit)}</span></div><div><strong>PRECIO TOTAL</strong><span>${money(c.total)}</span></div></div><div><small>CAPÍTULO</small> ${escapeHTML(a.category||'—')} · <small>ESTADO</small> ${escapeHTML(a.status)}</div>`);if(has('description'))items.push(sect('Descripción y alcance',p(a.description)));if(has('materials'))items.push(sect('Materiales y precios',`<table><thead><tr><th>Material</th><th>Und.</th><th>Cant.</th><th>P. unitario</th><th>Subtotal</th></tr></thead><tbody>${a.materials.map(m=>`<tr><td>${escapeHTML(m.name)}${m.code?' ('+escapeHTML(m.code)+')':''}</td><td>${escapeHTML(m.unit)}</td><td>${num(m.qty)}</td><td>${money(m.price)}</td><td>${money(num(m.qty)*num(m.price))}</td></tr>`).join('')}</tbody></table><p class="total">Materiales por unidad de actividad: ${money(c.materials)}</p>`));if(has('tools'))items.push(sect('Herramientas y equipos',`<ul>${a.tools.map(t=>`<li>${num(t.qty)} × ${escapeHTML(t.name)}${t.note?' — '+escapeHTML(t.note):''}</li>`).join('')}</ul>`));if(has('steps'))items.push(sect('Procedimiento de ejecución',`<ol>${a.steps.map(s=>`<li>${escapeHTML(s.text)} ${s.done?'✓':''}</li>`).join('')}</ol>`));if(has('media'))items.push(sect('Fotografías y planos',`<div class="photos">${a.media.map(m=>m.type.startsWith('image/')?`<figure><img src="${m.data}"><figcaption>${escapeHTML(m.kind==='plan'?'Plano: ':'Foto: ')}${escapeHTML(m.name)}</figcaption></figure>`:`<p>▤ ${escapeHTML(m.name)} (${m.kind==='plan'?'plano':'archivo'} adjunto; consultar archivo original)</p>`).join('')}</div>`));if(has('control'))items.push(sect('Calidad, seguridad y rendimiento',`<h3>Criterios de aceptación</h3>${p(a.acceptance)}<h3>Seguridad / EPP</h3>${p(a.safety)}<h3>Rendimiento</h3>${p(a.performance)}<h3>Lista de control</h3><ul>${a.checks.map(s=>`<li>${s.done?'☑':'☐'} ${escapeHTML(s.text)}</li>`).join('')}</ul>`));if(has('notes'))items.push(sect('Notas y observaciones',p(a.notes)));return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${escapeHTML(a.code)} ${escapeHTML(a.title)}</title><style>@page{size:A4;margin:17mm 15mm}body{color:#20303a;font:11pt/1.43 Arial,sans-serif;margin:30px auto;max-width:900px;padding:0 20px}header{border-bottom:3px solid #16a693;padding-bottom:16px;margin-bottom:20px}.over{font-weight:bold;color:#058677;font-size:10pt;letter-spacing:1.2px}h1{font-size:23pt;margin:5px 0 8px}h2{font-size:15pt;margin:0 0 12px;color:#183740;border-bottom:1px solid #cedbd8;padding-bottom:6px}h3{font-size:11pt;margin:10px 0 4px}section{margin:25px 0;page-break-inside:avoid}small{color:#72848a}p{white-space:normal}li{margin:5px 0}table{width:100%;border-collapse:collapse;font-size:9.5pt}th,td{border-bottom:1px solid #e0e9e8;padding:9px 6px;text-align:left}th{background:#edf5f3}.total{text-align:right;font-weight:bold}.price-bar{background:#e9f6f2;display:flex;justify-content:space-between;padding:15px;gap:16px;border-radius:9px;margin:15px 0}.price-bar strong,.price-bar span{display:block}.price-bar strong{font-size:9pt;color:#466962}.price-bar span{font-size:15pt;font-weight:bold}.photos{display:flex;flex-wrap:wrap;gap:12px}.photos figure{width:46%;margin:0;break-inside:avoid}.photos img{width:100%;max-height:320px;object-fit:contain;background:#f2f3f3}.photos figcaption{font-size:9pt;color:#6d7978}.noprint{position:sticky;top:0;background:#10232d;color:#fff;border:0;border-radius:8px;padding:12px 24px;font-weight:bold;cursor:pointer;margin:10px 0 30px}@media print{.noprint{display:none}body{margin:0;padding:0}section{page-break-inside:auto}.photos figure{page-break-inside:avoid}}</style></head><body><button class="noprint" onclick="window.print()">Imprimir / Guardar como PDF</button><header><div class="over">FICHAS DE OBRA · ${escapeHTML(a.code||'SIN CÓDIGO')}</div><h1>${escapeHTML(a.title)}</h1><div style="color:#718187">Especificación técnica · ${new Date().toLocaleDateString('es-CO')}</div></header>${items.join('')}<p style="color:#98a6a5;font-size:9pt;margin-top:35px">Ficha generada con Fichas de Obra · Los planos PDF y otros adjuntos deben consultarse en sus archivos originales.</p></body></html>`;}
@@ -394,6 +466,7 @@ async function ensureMediaLocal(m){
   const cm=entry.media.find(x=>x.id===m.id&&x.path===path);
   if(!cm)return;
   cm.data=data;m.data=data;
+  paintMediaThumbnail(cm);
   await op('put',entry);
   galleryAutoFailures.delete(path);
  })();
@@ -418,7 +491,7 @@ async function hydrateEntryMedia(a){
    const results=await Promise.allSettled(batch.map(m=>ensureMediaLocal(m)));
    results.forEach((r,j)=>{if(r.status==='rejected'){galleryAutoFailures.add(batch[j].path);console.warn('Miniatura:',r.reason?.message||r.reason)}});
    if(current()?.id===a.id&&state.view==='detail'&&state.tab==='media'){
-    const panel=$('#tabContent');if(panel)panel.innerHTML=media(a);
+    for(const m of batch)paintMediaThumbnail(m);
    }
   }
  }finally{galleryHydrationBusy=false}
@@ -447,7 +520,7 @@ async function syncNow(showToast=false){if(!cloud.user||!cloud.config?.url){if(s
  }catch(e){cloud.error=e.message;if(showToast)toast('Error de sincronización: '+e.message);console.warn('Error nube',e)}finally{cloud.working=false;renderSidebar();if(state.view==='home')renderHome();else if(state.view==='catalog')renderCatalog();else if(state.view==='cloud')renderCloud();else if(state.view==='detail'&&state.tab==='media')scheduleGalleryHydration();}}
 
 // Single event routing keeps each generated field editable without additional libraries.
-document.addEventListener('click',async e=>{let trigger=e.target.closest('[data-action]');if(!trigger){if(e.target.matches('[data-dismiss="1"]'))closeModal();return}let action=trigger.dataset.action,a=current(),ix=Number(trigger.dataset.index),col=trigger.dataset.collection;switch(action){case'home':await flush();state.view='home';render();window.scrollTo(0,0);break;case'create':await create();break;case'catalog':await flush();state.view='catalog';render();break;case'cloud-view':await flush();state.view='cloud';render();break;case'sync':await syncNow(true);break;case'save-entry':await saveEntryNow();break;case'save-material':await saveMaterialsNow(ix);break;case'save-materials':await saveMaterialsNow();break;case'templates':openTemplates();break;case'template-create':await createTemplate(trigger.dataset.template);break;case'catalog-add':catalogAdd();break;case'catalog-remove':catalogRemove(trigger.dataset.id);break;case'cloud-save-config':saveCloudConfig();break;case'cloud-login':await cloudSignIn();break;case'cloud-signup':await cloudSignUp();break;case'cloud-logout':await cloudSignOut();break;case'save-version':await saveVersion();break;case'restore-version':await restoreVersion(ix);break;case'open':await flush();state.id=trigger.dataset.id;state.view='detail';state.tab='general';render();window.scrollTo(0,0);break;case'open-current':if(a){state.view='detail';render()}else toast('Selecciona una actividad en Inicio');break;case'tab':state.tab=trigger.dataset.tab;renderDetail();if(state.tab==='media')scheduleGalleryHydration();break;case'duplicate':await duplicate();break;case'delete':await removeEntry();break;case'add-row':{if(col==='materials'){await addMaterialLine();break}let item=col==='tools'?{id:uid(),name:'',qty:1,note:''}:{id:uid(),text:'',done:false};a[col].push(item);saveSoon();renderDetail();break}case'remove-row':a[col].splice(ix,1);saveSoon();renderDetail();break;case'move':{let j=ix+Number(trigger.dataset.dir);if(j<0||j>=a[col].length)return;[a[col][ix],a[col][j]]=[a[col][j],a[col][ix]];saveSoon();renderDetail();break}case'apply-price':a.unitPrice=Math.round(cost(a).suggested);saveSoon();renderDetail();toast('Precio estimado aplicado');break;case'copy':await copy(trigger.dataset.copy);break;case'whatsapp':whatsapp(trigger.dataset.copy);break;case'gallery':$('#galleryInput').click();break;case'documents':case'choose-files':$('#fileInput').click();break;case'camera':$('#cameraInput').click();break;case'view-file':await openFile(ix);break;case'remove-file':await removeMediaFile(trigger.dataset.fileId,ix);break;case'download-file':{let m=a.media[ix];if(m){try{await ensureMediaLocal(m);download(m.data,m.name)}catch(e){toast('No se pudo descargar: '+e.message)}}break}case'export':exportDialog();break;case'close-modal':closeModal();break;case'make-pdf':await makePDF();break;case'make-jpg':await makeJPG();break;case'jpg-prev':state.jpgIndex=Math.max(0,state.jpgIndex-1);jpgPreview();break;case'jpg-next':state.jpgIndex=Math.min(state.jpgPages.length-1,state.jpgIndex+1);jpgPreview();break;case'jpg-download':jpgDownload(false);break;case'jpg-all':jpgDownload(true);break;case'backup':await flush();backup();break;case'import':$('#importInput').click();break;}});
+document.addEventListener('click',async e=>{let trigger=e.target.closest('[data-action]');if(!trigger){if(e.target.matches('[data-dismiss="1"]'))closeModal();return}let action=trigger.dataset.action,a=current(),ix=Number(trigger.dataset.index),col=trigger.dataset.collection;switch(action){case'home':await flush();state.view='home';render();window.scrollTo(0,0);break;case'create':await create();break;case'catalog':await flush();state.view='catalog';render();break;case'cloud-view':await flush();state.view='cloud';render();break;case'sync':await syncNow(true);break;case'save-entry':await saveEntryNow();break;case'save-material':await saveMaterialsNow(ix);break;case'save-materials':await saveMaterialsNow();break;case'templates':openTemplates();break;case'template-create':await createTemplate(trigger.dataset.template);break;case'catalog-add':catalogAdd();break;case'catalog-remove':catalogRemove(trigger.dataset.id);break;case'cloud-save-config':saveCloudConfig();break;case'cloud-login':await cloudSignIn();break;case'cloud-signup':await cloudSignUp();break;case'cloud-logout':await cloudSignOut();break;case'save-version':await saveVersion();break;case'restore-version':await restoreVersion(ix);break;case'open':await flush();state.id=trigger.dataset.id;state.view='detail';state.tab='general';render();window.scrollTo(0,0);break;case'open-current':if(a){state.view='detail';render()}else toast('Selecciona una actividad en Inicio');break;case'tab':state.tab=trigger.dataset.tab;renderDetail();if(state.tab==='media')scheduleGalleryHydration();break;case'duplicate':await duplicate();break;case'delete':await removeEntry();break;case'add-row':{if(col==='materials'){await addMaterialLine();break}let item=col==='tools'?{id:uid(),name:'',qty:1,note:''}:{id:uid(),text:'',done:false};a[col].push(item);saveSoon();renderDetail();break}case'remove-row':a[col].splice(ix,1);saveSoon();renderDetail();break;case'move':{let j=ix+Number(trigger.dataset.dir);if(j<0||j>=a[col].length)return;[a[col][ix],a[col][j]]=[a[col][j],a[col][ix]];saveSoon();renderDetail();break}case'apply-price':a.unitPrice=Math.round(cost(a).suggested);saveSoon();renderDetail();toast('Precio estimado aplicado');break;case'copy':await copy(trigger.dataset.copy);break;case'whatsapp':whatsapp(trigger.dataset.copy);break;case'gallery':$('#galleryInput').click();break;case'documents':case'choose-files':$('#fileInput').click();break;case'camera':$('#cameraInput').click();break;case'view-file':await openFile(ix);break;case'remove-file':await removeMediaFile(trigger.dataset.fileId,ix);break;case'download-file':{let m=a.media[ix];if(m){try{await ensureMediaLocal(m);download(m.data,m.name)}catch(e){toast('No se pudo descargar: '+e.message)}}break}case'export':exportDialog();break;case'close-modal':closeModal();break;case'make-pdf':await makePDF();break;case'make-jpg':await makeJPG();break;case'jpg-prev':state.jpgIndex=Math.max(0,state.jpgIndex-1);jpgPreview();break;case'jpg-next':state.jpgIndex=Math.min(state.jpgPages.length-1,state.jpgIndex+1);jpgPreview();break;case'jpg-download':jpgDownload(false);break;case'jpg-all':jpgDownload(true);break;case'backup':await flush();backup();break;case'import':$('#importInput').click();break;}if(['home','create','catalog','cloud-view','open','open-current','tab','duplicate','delete','template-create'].includes(action))recordViewNavigation();});
 document.addEventListener('input',e=>{let t=e.target,a=current();if(t.dataset.catalogField){let item=state.catalog.find(x=>x.id===t.dataset.catalogId);if(item){item[t.dataset.catalogField]=t.type==='number'?num(t.value):t.value;item.updatedAt=now();queueChange('catalogo',item.id,'put');saveCatalog();if(t.dataset.catalogField==='price')refreshCatalogCost(t)}return}if(t.id==='catalog-search'){state.catalogQuery=t.value;refreshCatalogList();return}if(t.id==='search'){state.query=t.value;$('#cards').innerHTML=cardHTML(sortedEntries());$('#resultCount').textContent='('+sortedEntries().length+')';return}if(!a)return;if(t.dataset.bind){let key=t.dataset.bind;a[key]=t.type==='number'?num(t.value):t.value;saveSoon();updateCalculations();if(key==='title'){let el=$('#detailHeading');if(el)el.textContent=a.title||'Sin título';}return}if(t.dataset.collection){let item=a[t.dataset.collection]?.[Number(t.dataset.index)];if(!item)return;item[t.dataset.field]=t.type==='checkbox'?t.checked:t.type==='number'?num(t.value):t.value;saveSoon();updateCalculations();}});
 document.addEventListener('change',e=>{let t=e.target;if(t.dataset.action==='pick-material'||t.dataset.action==='pick-tool'){applyCatalogItem(t);return}if(t.id==='catalog-kind'){state.catalogKind=t.value;renderCatalog();return}if(t.id==='filter'){state.filter=t.value;$('#cards').innerHTML=cardHTML(sortedEntries());$('#resultCount').textContent='('+sortedEntries().length+')'}if(t.id==='sort'){state.sort=t.value;$('#cards').innerHTML=cardHTML(sortedEntries())}if(t.dataset.bind||t.dataset.collection){let a=current();if(a&&t.dataset.bind==='status'){saveSoon();renderDetail()}else if(a&&t.type==='checkbox'&&['steps','checks'].includes(t.dataset.collection)){let arr=a[t.dataset.collection],it=arr[Number(t.dataset.index)];if(it){it.done=t.checked;saveSoon();renderDetail()}}}});
 document.addEventListener('keydown',async e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.matches('input[data-collection="materials"]')){e.preventDefault();await addMaterialLine();return;}if(e.key==='Enter'&&e.target.matches('.activity-card'))e.target.click();if(e.key==='Escape')closeModal()});
